@@ -60,6 +60,7 @@ def test_cli_safety():
         else:
             raise AssertionError(f"Unsafe CLI arguments accepted: {arguments}")
     assert parses("--target-host", "192.168.1.2").target_host == "192.168.1.2"
+    assert parses("--target-host", "8.8.8.8", "--allow-public-target").allow_public_target
     assert parses("--rate", "100", "--allow-intensive-run").rate == 100
     assert parses("--rate", "50", "--duration", "120").num_requests == 5000
     assert parses("--rate", "50", "--duration", "120", "--allow-intensive-run").num_requests is None
@@ -95,7 +96,7 @@ def test_completion_waits_for_csv():
         slow_lock = SlowWorkerCsvLock()
         timer = threading.Timer(0.05, _thread.interrupt_main)
         with patch.object(generator, "csv_lock", slow_lock), \
-             patch.object(generator.urllib.request, "urlopen", return_value=Response()), \
+             patch.object(generator.http_opener, "open", return_value=Response()), \
              contextlib.redirect_stdout(io.StringIO()):
             timer.start()
             try:
@@ -131,7 +132,7 @@ def test_interrupt_during_drain():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "client_sent.csv"
         timer = threading.Timer(0.1, _thread.interrupt_main)
-        with patch.object(generator.urllib.request, "urlopen", return_value=SlowResponse()), \
+        with patch.object(generator.http_opener, "open", return_value=SlowResponse()), \
              contextlib.redirect_stdout(io.StringIO()):
             timer.start()
             try:
@@ -169,7 +170,7 @@ def test_interrupt_after_worker_claim():
         path = Path(directory) / "client_sent.csv"
         try:
             with patch.object(generator.queue, "Queue", InterruptDrainQueue), \
-                 patch.object(generator.urllib.request, "urlopen", side_effect=AssertionError("unexpected HTTP request")), \
+                 patch.object(generator.http_opener, "open", side_effect=AssertionError("unexpected HTTP request")), \
                  contextlib.redirect_stdout(io.StringIO()):
                 result = generator.run_traffic_generator(
                     "127.0.0.1", 5000, "attack", 0.0, 10.0,
@@ -214,7 +215,7 @@ def test_slow_csv_does_not_delay_schedule():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "client_sent.csv"
         with patch.object(generator, "csv_lock", SlowWorkerCsvLock()), \
-             patch.object(generator.urllib.request, "urlopen", return_value=Response()), \
+             patch.object(generator.http_opener, "open", return_value=Response()), \
              contextlib.redirect_stdout(io.StringIO()):
             result = generator.run_traffic_generator(
                 "127.0.0.1", 5000, "attack", 0.0, 50.0,
@@ -267,7 +268,7 @@ def test_no_request_after_final_report():
         try:
             with patch.object(generator.queue, "Queue", InterruptDrainQueue), \
                  patch.object(generator.urllib.request, "Request", side_effect=delayed_request), \
-                 patch.object(generator.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                 patch.object(generator.http_opener, "open", side_effect=fake_urlopen), \
                  contextlib.redirect_stdout(io.StringIO()):
                 result = generator.run_traffic_generator(
                     "127.0.0.1", 5000, "attack", 0.0, 10.0,
@@ -310,7 +311,7 @@ def test_interrupt_during_drop_flush():
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "client_sent.csv"
-            with patch.object(generator.urllib.request, "urlopen", return_value=SlowResponse()), \
+            with patch.object(generator.http_opener, "open", return_value=SlowResponse()), \
                  patch.object(generator, "log_special_status", side_effect=interrupted_log), \
                  contextlib.redirect_stdout(io.StringIO()):
                 result = generator.run_traffic_generator(
@@ -349,7 +350,7 @@ def test_slow_console_does_not_delay_schedule():
         return real_print(*arguments, **kwargs)
 
     with tempfile.TemporaryDirectory() as directory:
-        with patch.object(generator.urllib.request, "urlopen", return_value=SlowResponse()), \
+        with patch.object(generator.http_opener, "open", return_value=SlowResponse()), \
              patch("builtins.print", side_effect=slow_drop_print), \
              contextlib.redirect_stdout(io.StringIO()):
             result = generator.run_traffic_generator(
@@ -382,7 +383,7 @@ def test_scheduled_time_uses_deadline():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "client_sent.csv"
         with patch.object(generator, "draw_request_profile", side_effect=delayed_draw), \
-             patch.object(generator.urllib.request, "urlopen", return_value=Response()), \
+             patch.object(generator.http_opener, "open", return_value=Response()), \
              contextlib.redirect_stdout(io.StringIO()):
             generator.run_traffic_generator(
                 "127.0.0.1", 5000, "attack", 0.0, 50.0,
@@ -442,7 +443,7 @@ def test_trickling_body_reaches_total_timeout():
 
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "client_sent.csv"
-        with patch.object(generator.urllib.request, "urlopen", return_value=EndlessResponse()), \
+        with patch.object(generator.http_opener, "open", return_value=EndlessResponse()), \
              contextlib.redirect_stdout(io.StringIO()):
             result = generator.run_traffic_generator(
                 "127.0.0.1", 5000, "attack", 0.0, 10.0,

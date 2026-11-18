@@ -1,0 +1,65 @@
+{
+  "question": "Does a server-visible heavy-query detector lose recall as attack mimicry increases?",
+  "detector": "alert if path=/search and query parameter q=heavy_load",
+  "features_used": [
+    "server.path",
+    "server.query_string"
+  ],
+  "client_labels_used_as_features": false,
+  "source_sha256": {
+    "client_sent.csv": "6b991d28031d8b5cbdc8d64c2006bd4fdd65a9c8cc19c4a07f639a5820bbeff2",
+    "requests.csv": "c4a21d093f341d5d08691bda2f00127e139b95078cffe51f992b81cdb5888872"
+  },
+  "data_quality": {
+    "client_rows": 337,
+    "server_rows": 495,
+    "matched_unique_pairs": 231,
+    "ambiguous_shared_keys_excluded": 0,
+    "inconsistent_label_pairs_excluded": 20,
+    "client_only_keys": 106,
+    "server_only_keys": 5,
+    "server_rows_without_ids": 259
+  },
+  "groups": {
+    "legitimate": {
+      "requests": 37,
+      "runs": 2,
+      "alerts": 0,
+      "alert_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.0941
+      ]
+    },
+    "attack_alpha_0.00": {
+      "requests": 74,
+      "runs": 6,
+      "alerts": 74,
+      "alert_rate": 1.0,
+      "wilson_95": [
+        0.9506,
+        1.0
+      ]
+    },
+    "attack_alpha_0.50": {
+      "requests": 60,
+      "runs": 2,
+      "alerts": 32,
+      "alert_rate": 0.5333,
+      "wilson_95": [
+        0.4089,
+        0.6537
+      ]
+    },
+    "attack_alpha_1.00": {
+      "requests": 40,
+      "runs": 2,
+      "alerts": 0,
+      "alert_rate": 0.0,
+      "wilson_95": [
+        0,
+        0.0876
+      ]
+    }
+  }
+}

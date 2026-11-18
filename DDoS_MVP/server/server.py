@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from tempfile import NamedTemporaryFile
 import threading
 import time
-from flask import Flask, jsonify, request, g
+from flask import Flask, jsonify, render_template, request, g
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Resolve paths relative to the project root (DDoS_MVP/), allow override via env var
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -31,12 +33,15 @@ CSV_HEADER = [
     "response_ms",
     "status",
     "run_id",
-    "request_id"
+    "request_id",
+    "browser_marker"
 ]
 
-KNOWN_SERVER_COLUMNS = set(CSV_HEADER)
+KNOWN_SERVER_COLUMNS = set(CSV_HEADER) | {"verified_client"}
 
 app = Flask(__name__)
+if os.environ.get("TRUST_PROXY") == "1":
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
 
 def clamp_heavy_iterations(iterations):
@@ -96,17 +101,20 @@ def init_csv():
         backup_path = REQUEST_LOG_PATH.with_suffix(f".csv.bak_{int(time.time())}")
         shutil.copy2(REQUEST_LOG_PATH, backup_path)
 
-        # Migrate by column name preserving historical data
-        with open(REQUEST_LOG_PATH, mode="r", newline="", encoding="utf-8") as f:
-            dict_reader = csv.DictReader(f)
-            migrated_rows = []
-            for row in dict_reader:
-                migrated_rows.append([row.get(col, "") for col in CSV_HEADER])
-
-        with open(REQUEST_LOG_PATH, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(CSV_HEADER)
-            writer.writerows(migrated_rows)
+        migrated = NamedTemporaryFile(
+            mode="w", newline="", encoding="utf-8", dir=REQUEST_LOG_PATH.parent, delete=False
+        )
+        migrated_path = Path(migrated.name)
+        try:
+            with migrated, REQUEST_LOG_PATH.open(newline="", encoding="utf-8") as original:
+                writer = csv.DictWriter(migrated, fieldnames=CSV_HEADER, extrasaction="ignore")
+                writer.writeheader()
+                for row in csv.DictReader(original):
+                    row.setdefault("browser_marker", row.get("verified_client", ""))
+                    writer.writerow(row)
+            migrated_path.replace(REQUEST_LOG_PATH)
+        finally:
+            migrated_path.unlink(missing_ok=True)
 
 
 @app.before_request
@@ -132,6 +140,7 @@ def after_request(response):
     status = response.status_code
     run_id = request.headers.get("X-Run-ID", "")
     request_id = request.headers.get("X-Request-ID", "")
+    browser_marker = request.cookies.get("lab_browser_marker") == "1"
 
     with log_lock:
         with open(REQUEST_LOG_PATH, mode="a", newline="", encoding="utf-8") as f:
@@ -146,7 +155,8 @@ def after_request(response):
                 response_ms,
                 status,
                 run_id,
-                request_id
+                request_id,
+                browser_marker
             ])
 
     return response
@@ -154,7 +164,26 @@ def after_request(response):
 
 @app.route("/", methods=["GET"])
 def home():
-    return jsonify({"page": "home", "status": "ok"})
+    return render_template("index.html")
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok"})
+
+
+@app.route("/browser-marker", methods=["POST"])
+def set_browser_marker():
+    """Issue the simulation cookie used to model browser behavior."""
+    response = jsonify({"status": "marker_set", "expires_in": 3600})
+    response.set_cookie(
+        "lab_browser_marker",
+        "1",
+        max_age=3600,
+        httponly=True,
+        samesite="Lax"
+    )
+    return response
 
 
 @app.route("/news", methods=["GET"])

@@ -3,10 +3,12 @@
 ## Project Overview
 This project provides the core experimental testbed for research evaluating **application-layer DDoS detection degradation as malicious traffic increasingly resembles legitimate flash-crowd traffic**.
 
+For the one-component coursework MVP, run `python scripts/mvp_detection_demo.py`. It evaluates a server-only heavy-query detector against the existing matched logs without sending network traffic. See `results/MVP_SUBMISSION.md` for the test, result, limitations, and 300–500 word reflection; the generated counts are in `results/mvp_detection_report.json`.
+
 **Architecture & Responsibilities:**
 - **Laptop 1 (Server & Monitor):**
   - High-resolution Flask test server listening on `0.0.0.0:5000` with threaded request handling.
-  - Exposes standard pages (`/`, `/news`, `/profile`, `/dashboard`, `/search`) plus a bounded deterministic heavy workload endpoint: `/search?q=heavy_load`.
+  - Serves a responsive website at `/`, standard JSON endpoints (`/news`, `/profile`, `/dashboard`, `/search`), and a bounded deterministic heavy workload endpoint: `/search?q=heavy_load`.
   - Appends incoming request telemetry to `data/requests.csv` with unique experiment `run_id` and `request_id` tracking.
   - Background resource monitor (`server/system_monitor.py`) recording CPU, RAM, and network I/O every second to `data/system_metrics.csv`.
 - **Laptop 2 (Traffic Generator):**
@@ -23,8 +25,10 @@ This project provides the core experimental testbed for research evaluating **ap
 DDoS_MVP/
 │
 ├── server/
-│   ├── server.py              # Flask HTTP server with threaded request logging & heavy workload
-│   └── system_monitor.py       # Standalone background system resource monitor
+│   ├── server.py              # Flask HTTP server with request logging & heavy workload
+│   ├── templates/index.html   # Responsive browser-facing research target
+│   ├── wsgi.py                # Gunicorn entry point for VPS deployment
+│   └── system_monitor.py      # Standalone background system resource monitor
 │
 ├── client/
 │   └── traffic_generator.py   # Open-loop traffic generator with alpha-mimicry & bounded queue
@@ -36,7 +40,7 @@ DDoS_MVP/
 │
 ├── results/                   # Destination for future benchmark & analysis results
 │
-├── requirements.txt           # Minimal dependencies (flask, psutil)
+├── requirements.txt           # Minimal server and monitoring dependencies
 │
 └── README.md                  # Comprehensive setup, operational, and schema guide
 ```
@@ -47,7 +51,7 @@ DDoS_MVP/
 
 Both the server and client record headers that allow deterministic, 1-to-1 offline joining without leaking ground-truth labels to anomaly detectors:
 
-### 1. `data/requests.csv` (Server-side Log, 10 columns)
+### 1. `data/requests.csv` (Server-side Log, 11 columns)
 | Column | Description |
 | :--- | :--- |
 | `timestamp` | ISO-8601 UTC timestamp of request handling completion on server |
@@ -60,6 +64,9 @@ Both the server and client record headers that allow deterministic, 1-to-1 offli
 | `status` | HTTP response code (e.g. `200`, `404`) |
 | `run_id` | Unique ID of the experimental run (from `X-Run-ID` header) |
 | `request_id` | Sequential request ID (from `X-Request-ID` header) |
+| `browser_marker` | `True` when the request carries the client-controlled browser simulation cookie. Older logs with `verified_client` migrate into this column. |
+
+The page obtains this cookie through `POST /browser-marker`. The generator sends it for legitimate-style profiles, including mimicking attack requests. Use the separately recorded probe run IDs as ground truth for legitimate-user measurements.
 
 ### 2. `data/client_sent.csv` (Client-side Log, 12 columns)
 | Column | Description |
@@ -216,7 +223,28 @@ python client/traffic_generator.py --target-host <LAPTOP1_IP> --mode attack --al
 
 ---
 
+## Measuring legitimate-user availability
+
+Run a low-rate legitimate probe separately in every test condition. Store its results in a dedicated CSV and choose a fresh probe run ID that identifies the condition and replicate. For example, start this load run in one terminal:
+
+```powershell
+python client/traffic_generator.py --target-host 127.0.0.1 --mode attack --alpha 0.5 --rate 10 --duration 45 --log-file data/experiment_load.csv
+```
+
+While the load run is active, start this probe in another terminal so the probe finishes within the load window. For a baseline, run the same probe without background traffic and use a different run ID.
+
+```powershell
+python client/traffic_generator.py --target-host 127.0.0.1 --mode legitimate --run-id probe_alpha_0_50_01 --rate 2 --concurrency 2 --duration 15 --log-file data/legitimate_probe.csv
+python scripts/mvp_detection_demo.py --probe-csv data/legitimate_probe.csv
+```
+
+The report counts HTTP 2xx responses divided by attempted probe requests. HTTP errors, timeouts, and started requests without a confirmed success count as failures, even when the server never logged them. The report lists unsent arrivals separately and leaves availability empty when no request started. Read the per-run results in `results/legitimate_availability.json`.
+
 ## Network Configuration & Firewall
+
+### VPS deployment
+
+The [VPS deployment guide](deploy/README.md) binds both Nginx and Gunicorn to loopback. Open the website from another machine through an SSH tunnel.
 
 ### Finding Laptop 1's Private IP
 On Laptop 1:
@@ -235,12 +263,12 @@ New-NetFirewallRule -DisplayName "DDoS_MVP_Port_5000" -Direction Inbound -LocalP
 
 ## Critical Safety & Ethics Rules
 
-The generator CLI accepts only `localhost` or a private IPv4 target. To reduce accidental load on a shared Wi-Fi network, it requires `--allow-intensive-run` above 50 requests/second, 20 workers, 120 seconds, or 5,000 scheduled requests. Duration-only runs stop at 5,000 scheduled requests unless explicitly overridden. This is an explicit override for a planned experiment, not a guarantee of zero network impact. Start at the default 10 requests/second and stop if other devices become sluggish.
+The generator CLI accepts `localhost` or a private IPv4 target by default. A public IPv4 address requires the separate `--allow-public-target` acknowledgement. The generator connects directly to the chosen target and records HTTP redirects as 3xx responses. It requires `--allow-intensive-run` above 50 requests/second, 20 workers, 120 seconds, or 5,000 scheduled requests. Duration-only runs stop at 5,000 scheduled requests unless explicitly overridden.
 
 For a first LAN check, use `python client/traffic_generator.py --target-host <LAPTOP1_IP> --mode legitimate --rate 5 --num-requests 50`. The generator stops scheduling on Ctrl+C and finishes or records already scheduled work before reporting.
 
 > [!WARNING]
 > **Strict Experimental Safety Guidelines:**
-> 1. **Do NOT port-forward port 5000** on your router. The test server must never be exposed to the public Internet.
-> 2. **Keep all traffic on the private experimental LAN.** All tests must remain strictly between Laptop 1 and Laptop 2.
-> 3. **Do not test traffic generation against any systems you do not own.** All generator scripts must target only Laptop 1's private IP address.
+> 1. **Do NOT publicly expose the experiment ports.** For VPS use, keep Gunicorn and the Nginx test listener on loopback.
+> 2. **Do not generate traffic against systems you do not own or lack written authorization to test.**
+> 3. **Check the VPS provider's load-testing policy before an experiment.** Owning the VM does not imply permission to disrupt shared provider infrastructure.

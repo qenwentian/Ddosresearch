@@ -1,0 +1,20 @@
+[Unit]
+Description=DDoS Research MVP web target
+After=network.target
+
+[Service]
+Type=simple
+User=ddoslab
+Group=ddoslab
+WorkingDirectory=/opt/ddos-mvp
+Environment=REQUEST_LOG_PATH=/opt/ddos-mvp/data/requests.csv
+Environment=TRUST_PROXY=1
+ExecStartPre=/opt/ddos-mvp/.venv/bin/python -m server.wsgi
+ExecStart=/opt/ddos-mvp/.venv/bin/gunicorn --workers 2 --threads 4 --bind 127.0.0.1:5000 --timeout 30 server.wsgi:app
+Restart=on-failure
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/ddos-mvp/data
+
+[Install]
+WantedBy=multi-user.target

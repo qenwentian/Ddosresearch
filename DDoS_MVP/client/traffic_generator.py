@@ -1,7 +1,7 @@
 """
 Traffic Generator for DDoS Research MVP (Laptop 2)
 Simulates legitimate flash crowds and controlled mimicry attacks with configurable alpha parameter.
-Designed to run on Laptop 2 targeting Laptop 1 over the private LAN.
+Designed to target a private lab host by default, with an explicit opt-in for an owned VPS.
 
 Traffic Model:
   D_traffic(alpha) = alpha * D_legitimate + (1 - alpha) * D_naive_attack
@@ -43,6 +43,14 @@ SAFE_MAX_RATE = 50.0
 SAFE_MAX_CONCURRENCY = 20
 SAFE_MAX_DURATION = 120.0
 SAFE_MAX_REQUESTS = 5000
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+http_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 # Empirical legitimate endpoint weights (Zipfian-like popularity distribution)
 LEGITIMATE_ENDPOINTS = [
@@ -369,16 +377,20 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
         start_perf = time.perf_counter()
 
         try:
+            headers = {
+                "User-Agent": user_agent,
+                "X-Run-ID": run_id,
+                "X-Request-ID": str(req_id),
+                "X-Ground-Truth": ground_truth
+            }
+            # Every legitimate-style profile carries the browser simulation marker.
+            if user_agent != NAIVE_ATTACK_USER_AGENT:
+                headers["Cookie"] = "lab_browser_marker=1"
             req = urllib.request.Request(
                 full_url,
-                headers={
-                    "User-Agent": user_agent,
-                    "X-Run-ID": run_id,
-                    "X-Request-ID": str(req_id),
-                    "X-Ground-Truth": ground_truth
-                }
+                headers=headers
             )
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with http_opener.open(req, timeout=timeout) as response:
                 status_code = response.status
                 # HTTPResponse.read1() lets us check between body chunks.
                 # Check the wall deadline between chunks so a trickling body
@@ -394,6 +406,7 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
                     response.read()
         except urllib.error.HTTPError as e:
             status_code = e.code
+            e.close()
         except urllib.error.URLError as e:
             status_code = f"ERR_{type(e.reason).__name__}"
         except Exception as e:
@@ -846,6 +859,8 @@ def parse_args():
                         help="Optional unique Run ID (rejected if already present in log-file)")
     parser.add_argument("--allow-intensive-run", action="store_true",
                         help="Explicitly allow rates, concurrency, counts, or durations above the local safety limits")
+    parser.add_argument("--allow-public-target", action="store_true",
+                        help="Allow a public IPv4 target that you own and are authorized to load test")
 
     args = parser.parse_args()
 
@@ -876,11 +891,13 @@ def parse_args():
         try:
             target_ip = ipaddress.IPv4Address(args.target_host)
         except ipaddress.AddressValueError:
-            parser.error("--target-host must be localhost or a private IPv4 address")
-        if target_ip.is_unspecified or target_ip.is_multicast or target_ip.is_reserved or not (
-            target_ip.is_private or target_ip.is_loopback
-        ):
-            parser.error("--target-host must be localhost or a private IPv4 address")
+            parser.error("--target-host must be localhost or a literal IPv4 address")
+        if target_ip.is_unspecified or target_ip.is_multicast or target_ip.is_reserved:
+            parser.error("--target-host must be a usable unicast IPv4 address")
+        if not (target_ip.is_private or target_ip.is_loopback or args.allow_public_target):
+            parser.error(
+                "Public targets require --allow-public-target and must be owned and authorized for load testing"
+            )
 
     if not args.allow_intensive_run and (
         args.rate > SAFE_MAX_RATE

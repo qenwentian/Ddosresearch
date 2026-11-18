@@ -19,6 +19,7 @@ Verifies:
 import _thread
 import csv
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -175,8 +176,8 @@ def run_regression_tests():
                 # Verify inter_arrival_ms was preserved and not renamed to scheduled_interval_ms
                 assert c_row["inter_arrival_ms"] == "75.717", f"inter_arrival_ms not preserved: {c_row['inter_arrival_ms']}"
                 assert c_row["scheduled_interval_ms"] == "", f"scheduled_interval_ms must be empty for 8-col legacy: {c_row['scheduled_interval_ms']}"
-                assert c_row["scheduled_time"] == "2026-09-27T04:44:11.488806+00:00"
-                assert c_row["actual_start_time"] == "2026-09-27T04:44:11.488806+00:00"
+                assert c_row["scheduled_time"] == "2026-09-27T04:00:01+00:00"
+                assert c_row["actual_start_time"] == "2026-09-27T04:00:01+00:00"
                 assert c_row["ground_truth"] == "legitimate"
             print("  [PASS] Original 8-column client CSV migrated by column name: inter_arrival_ms preserved without renaming to scheduled_interval_ms.")
 
@@ -406,6 +407,29 @@ def run_regression_tests():
                 data_min = json.loads(resp.read().decode())
                 assert data_min["iterations"] == 1, f"Expected 1, got {data_min['iterations']}"
             print("  [PASS] Low iteration count (-50) correctly clamped and reported as 1.")
+
+            class RedirectHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{free_port}/health")
+                    self.end_headers()
+
+            redirect_log = temp_path / "redirect.csv"
+            with HTTPServer(("127.0.0.1", 0), RedirectHandler) as redirect_server:
+                redirect_server.timeout = 3
+                redirect_thread = threading.Thread(target=redirect_server.handle_request)
+                redirect_thread.start()
+                try:
+                    cli_module.run_traffic_generator(
+                        target_host="127.0.0.1", target_port=redirect_server.server_port,
+                        mode="legitimate", alpha=1.0, rate=5, num_requests=1, duration=None,
+                        concurrency=1, max_pending=1, timeout=2, log_file=str(redirect_log),
+                    )
+                finally:
+                    redirect_thread.join()
+            with redirect_log.open(newline="", encoding="utf-8") as f:
+                assert next(csv.DictReader(f))["status_code"] == "302"
+            print("  [PASS] Generator recorded the redirect without following it.")
 
             # -------------------------------------------------------------
             # Test 7: Misaligned Row Detection & Repair + Duplicate Key Exclusion
