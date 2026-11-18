@@ -30,6 +30,7 @@ import queue
 import random
 import shutil
 import sys
+import re
 import threading
 import time
 import urllib.request
@@ -112,7 +113,7 @@ def draw_request_profile(mode, alpha, rate):
     """
     Requirement 1: Draw the legitimate or naive profile ONCE using alpha.
     Use that same profile for endpoint, User-Agent, and arrival interval.
-    The ground-truth condition reflects the experiment condition (legitimate vs. attack_alpha).
+    The ground_truth field records the experiment condition (legitimate vs. attack_alpha).
     """
     is_legitimate = (mode == "legitimate") or (random.random() < alpha)
 
@@ -380,8 +381,7 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
             headers = {
                 "User-Agent": user_agent,
                 "X-Run-ID": run_id,
-                "X-Request-ID": str(req_id),
-                "X-Ground-Truth": ground_truth
+                "X-Request-ID": str(req_id)
             }
             # Every legitimate-style profile carries the browser simulation marker.
             if user_agent != NAIVE_ATTACK_USER_AGENT:
@@ -470,7 +470,7 @@ def log_special_status(log_path, run_id, req_id, scheduled_time_iso, mode, alpha
             ])
 
 
-def run_traffic_generator(target_host, target_port, mode, alpha, rate, num_requests, duration,
+def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, rate, num_requests, duration,
                           concurrency, max_pending, timeout, log_file, run_id=None):
     """
     Executes open-loop traffic generation.
@@ -503,7 +503,7 @@ def run_traffic_generator(target_host, target_port, mode, alpha, rate, num_reque
     elif not run_id:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
 
-    base_url = f"http://{target_host}:{target_port}"
+    base_url = f"{target_scheme}://{target_host}:{target_port}"
     ground_truth_label = "legitimate" if mode == "legitimate" else f"attack_alpha_{alpha:.2f}"
 
     if num_requests and duration:
@@ -834,9 +834,11 @@ def parse_args():
         description="DDoS Research Traffic Generator — Open-Loop Multi-Threaded Generator for Legitimate & Alpha-Mimic Traffic."
     )
     parser.add_argument("--target-host", default="127.0.0.1",
-                        help="Target server IP (default: 127.0.0.1)")
+                        help="Target server IPv4 address or hostname (default: 127.0.0.1)")
     parser.add_argument("--target-port", type=int, default=5000,
                         help="Target server port (default: 5000)")
+    parser.add_argument("--target-scheme", choices=["http", "https"], default="http",
+                        help="Connection protocol (default: http)")
     parser.add_argument("--mode", choices=["legitimate", "attack"], default="legitimate",
                         help="Traffic mode: 'legitimate' or 'attack' (default: legitimate)")
     parser.add_argument("--alpha", type=float, default=0.0,
@@ -887,17 +889,38 @@ def parse_args():
     if args.duration is None and args.num_requests is None:
         args.num_requests = 50
 
+    # Validate the host separately from the port and URL scheme.
+    # This accepts IPv4 literals and DNS hostnames, but not paths, credentials,
+    # embedded ports, IPv6 literals, or arbitrary URL strings.
     if args.target_host != "localhost":
         try:
             target_ip = ipaddress.IPv4Address(args.target_host)
         except ipaddress.AddressValueError:
-            parser.error("--target-host must be localhost or a literal IPv4 address")
-        if target_ip.is_unspecified or target_ip.is_multicast or target_ip.is_reserved:
-            parser.error("--target-host must be a usable unicast IPv4 address")
-        if not (target_ip.is_private or target_ip.is_loopback or args.allow_public_target):
-            parser.error(
-                "Public targets require --allow-public-target and must be owned and authorized for load testing"
+            hostname = args.target_host.rstrip(".")
+            hostname_pattern = re.compile(
+                r"^(?=.{1,253}$)"
+                r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
             )
+            if not hostname_pattern.fullmatch(hostname):
+                parser.error("--target-host must be localhost, a valid IPv4 address, or a valid DNS hostname")
+            if not args.allow_public_target:
+                parser.error(
+                    "Hostname targets require --allow-public-target. Only use a hostname you own and are authorized to test."
+                )
+            if args.target_scheme != "https":
+                parser.error("Hostname/public targets must use --target-scheme https")
+            args.target_host = hostname
+        else:
+            if target_ip.is_unspecified or target_ip.is_multicast or target_ip.is_reserved:
+                parser.error("--target-host must be a usable unicast IPv4 address")
+            if not (target_ip.is_private or target_ip.is_loopback):
+                if not args.allow_public_target:
+                    parser.error(
+                        "Public targets require --allow-public-target and must be owned and authorized for load testing"
+                    )
+                if args.target_scheme != "https":
+                    parser.error("Public IP targets must use --target-scheme https")
 
     if not args.allow_intensive_run and (
         args.rate > SAFE_MAX_RATE
@@ -922,6 +945,7 @@ if __name__ == "__main__":
         run_traffic_generator(
             target_host=cli_args.target_host,
             target_port=cli_args.target_port,
+            target_scheme=cli_args.target_scheme,
             mode=cli_args.mode,
             alpha=cli_args.alpha,
             rate=cli_args.rate,
