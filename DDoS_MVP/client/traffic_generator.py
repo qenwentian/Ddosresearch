@@ -21,6 +21,7 @@ Key Research Features:
 """
 
 import argparse
+from collections import Counter
 import csv
 from datetime import datetime, timedelta, timezone
 import ipaddress
@@ -520,7 +521,7 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     print(f"Target Server:   {base_url}")
     print(f"Traffic Mode:    {mode.upper()}")
     if mode == "attack":
-        print(f"Mimicry Alpha:   {alpha:.2f}")
+        print(f"Mimicry Alpha:   {alpha:.2f} ({alpha * 100:.0f}% legitimate-like / {(1.0 - alpha) * 100:.0f}% naive)")
     print(f"Ground Truth:    {ground_truth_label}")
     print(f"Target Rate:     {rate} req/sec")
     print(f"Run Limit:       {limit_str}")
@@ -573,6 +574,9 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     interrupted = False
     pending_scheduled_task = None
     dropped_rows = []
+    profile_counts = Counter()
+    path_counts = Counter()
+    scheduled_intervals_ms = []
 
     def cancel_queued_work():
         nonlocal pending_scheduled_task
@@ -631,9 +635,11 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
             actual_inter_arrival_ms = round((now_arrival_perf - last_arrival_perf) * 1000, 3) if req_id > 1 else 0.0
             last_arrival_perf = now_arrival_perf
 
-            # Requirement 1: Draw profile once
             profile, path, user_agent, interval_sec, ground_truth = draw_request_profile(mode, alpha, rate)
             scheduled_interval_ms = round(interval_sec * 1000, 3)
+            profile_counts[profile] += 1
+            path_counts[path] += 1
+            scheduled_intervals_ms.append(scheduled_interval_ms)
 
             # Advance deadline from previous scheduled deadline
             scheduled_deadline += interval_sec
@@ -786,6 +792,26 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     min_rtt = round(min(latencies), 2) if latencies else 0.0
     max_rtt = round(max(latencies), 2) if latencies else 0.0
 
+    legit_profile_cnt = profile_counts["legitimate"]
+    naive_profile_cnt = profile_counts["naive"]
+    legit_share_pct = round((legit_profile_cnt / scheduled_cnt) * 100, 1) if scheduled_cnt else 0.0
+    naive_share_pct = round((naive_profile_cnt / scheduled_cnt) * 100, 1) if scheduled_cnt else 0.0
+    raw_entropy = (
+        -sum((c / scheduled_cnt) * math.log2(c / scheduled_cnt) for c in path_counts.values() if c > 0)
+        if scheduled_cnt
+        else 0.0
+    )
+    path_entropy_bits = 0.0 if raw_entropy == 0 else round(raw_entropy, 3)
+    if len(scheduled_intervals_ms) >= 2:
+        mean_iv = sum(scheduled_intervals_ms) / len(scheduled_intervals_ms)
+        if mean_iv > 0:
+            var_iv = sum((x - mean_iv) ** 2 for x in scheduled_intervals_ms) / len(scheduled_intervals_ms)
+            timing_cv = round(math.sqrt(var_iv) / mean_iv, 3)
+        else:
+            timing_cv = 0.0
+    else:
+        timing_cv = 0.0
+
     print("\n==================================================")
     print("             TRAFFIC GENERATION REPORT            ")
     print("==================================================")
@@ -801,6 +827,10 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     print(f"Completed:           {completed_cnt} requests")
     print(f"Success (2xx):       {success_cnt} requests (HTTP 200-299)")
     print(f"Errors/Non-2xx:      {error_cnt} requests")
+    print("--------------------------------------------------")
+    print(f"Profile Mix:         {legit_profile_cnt} legit-like ({legit_share_pct}%) / {naive_profile_cnt} naive ({naive_share_pct}%)")
+    print(f"Path Entropy:        {path_entropy_bits} bits (naive=0.00, legit~2.46)")
+    print(f"Inter-Arrival CV:    {timing_cv} (naive=0.00, poisson~1.00)")
     print("--------------------------------------------------")
     print(f"Scheduled Rate:      {scheduled_rate} req/sec (target: {rate})")
     print(f"Transmit Rate:       {transmit_rate} req/sec")
@@ -825,7 +855,11 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
         "mean_rtt": mean_rtt,
         "scheduling_window_sec": scheduling_window_sec,
         "total_elapsed": total_elapsed,
-        "interrupted": interrupted
+        "interrupted": interrupted,
+        "legit_profile_count": legit_profile_cnt,
+        "naive_profile_count": naive_profile_cnt,
+        "path_entropy_bits": path_entropy_bits,
+        "inter_arrival_cv": timing_cv,
     }
 
 

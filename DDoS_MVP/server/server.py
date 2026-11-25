@@ -11,6 +11,11 @@ import time
 from flask import Flask, jsonify, render_template, request, g
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+if __package__:
+    from .traffic_log import LOG_ENDPOINTS, attach_traffic_log
+else:
+    from traffic_log import LOG_ENDPOINTS, attach_traffic_log
+
 # Resolve paths relative to the project root (DDoS_MVP/), allow override via env var
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -40,6 +45,7 @@ CSV_HEADER = [
 KNOWN_SERVER_COLUMNS = set(CSV_HEADER) | {"verified_client"}
 
 app = Flask(__name__)
+attach_traffic_log(app, REQUEST_LOG_PATH.with_suffix(".traffic.sqlite3"))
 if os.environ.get("TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
@@ -126,6 +132,8 @@ def before_request():
 @app.after_request
 def after_request(response):
     """Log request details, latency, and experiment run/request IDs to CSV."""
+    if request.endpoint in LOG_ENDPOINTS:
+        return response
     if hasattr(g, "start_time"):
         response_ms = round((time.perf_counter() - g.start_time) * 1000, 3)
     else:

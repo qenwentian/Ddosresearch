@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 data/*.csv.bak_*
 data/*_duplicates.csv
+data/*.sqlite3*

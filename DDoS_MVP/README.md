@@ -223,6 +223,14 @@ python client/traffic_generator.py --target-host <LAPTOP1_IP> --mode attack --al
 
 ---
 
+## Viewing received traffic
+
+Open `/logs` from the website's navigation to view received requests. The page updates every three seconds and shows the newest 100 rows, with an optional exact run-ID filter. Use **Send sample request** to send one `/health` request with a visible request ID.
+
+The browser history retains the latest 1,000 requests in a shared SQLite file alongside the server CSV. The total received counter persists across restarts. Viewing `/logs` and `/logs/data` is excluded from both histories. Public rows contain the timestamp, method, path, status, processing time, run ID and request ID. Queries, IP addresses and browser headers stay out of this view. The page records requests completed by Flask, including HTTP errors. Requests rejected upstream appear in the proxy or hosting logs.
+
+To update the BotKeep demo, upload the rebuilt `deploy/traffic-lab-botkeep.zip`, extract it at the application root and restart with the existing Gunicorn command. It contains `app.py`, `traffic_log.py`, both templates and `requirements.txt`. Preserve the deployed `data/` directory to retain its traffic history. The public demo keeps its lightweight routes.
+
 ## Measuring legitimate-user availability
 
 Run a low-rate legitimate probe separately in every test condition. Store its results in a dedicated CSV and choose a fresh probe run ID that identifies the condition and replicate. For example, start this load run in one terminal:

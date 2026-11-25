@@ -1,0 +1,254 @@
+{
+  "client_csv": "C:\\Users\\aldwin\\ResearchProject\\DDoS_MVP\\data\\client_sent.csv",
+  "server_csv": "C:\\Users\\aldwin\\ResearchProject\\DDoS_MVP\\data\\requests.csv",
+  "data_quality": {
+    "matched_unique_pairs": 231,
+    "inconsistent_label_pairs_excluded": 20
+  },
+  "conditions": {
+    "legitimate": {
+      "requests": 37,
+      "runs": 2,
+      "eligible_runs": 2,
+      "similarity_to_legitimate": {
+        "path_entropy_bits": 2.081,
+        "endpoint_jsd": 0.0,
+        "ua_jsd": 0.0,
+        "timing_cv": 1.072,
+        "timing_ks": 0.0,
+        "browser_marker_rate": null
+      },
+      "detectors": {
+        "naive_heavy_query_alert_rate": 0.0,
+        "per_request_behavioral_alert_rate": 0.0,
+        "run_behavioral_mean_score": 1.9,
+        "run_suspicious_or_attack": "0/2",
+        "run_attack_like": "0/2"
+      },
+      "run_breakdown": {
+        "test_run_dur_1790487758445": {
+          "requests": 15,
+          "score": 0.0,
+          "verdict": "Normal",
+          "signals": {
+            "endpoint_entropy_bits": 2.149,
+            "top_endpoint_share": 0.333,
+            "inter_arrival_cv": 2.186,
+            "non_browser_ua_rate": 0.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 1.35
+          }
+        },
+        "test_run_dur_1790487802490": {
+          "requests": 22,
+          "score": 3.7,
+          "verdict": "Normal",
+          "signals": {
+            "endpoint_entropy_bits": 1.803,
+            "top_endpoint_share": 0.455,
+            "inter_arrival_cv": 1.281,
+            "non_browser_ua_rate": 0.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 10.94
+          }
+        }
+      }
+    },
+    "attack_alpha_0.00": {
+      "requests": 74,
+      "runs": 6,
+      "eligible_runs": 4,
+      "similarity_to_legitimate": {
+        "path_entropy_bits": 0.0,
+        "endpoint_jsd": 1.0,
+        "ua_jsd": 1.0,
+        "timing_cv": 0.369,
+        "timing_ks": 0.5405,
+        "browser_marker_rate": null
+      },
+      "detectors": {
+        "naive_heavy_query_alert_rate": 1.0,
+        "per_request_behavioral_alert_rate": 1.0,
+        "run_behavioral_mean_score": 85.3,
+        "run_suspicious_or_attack": "4/4",
+        "run_attack_like": "4/4"
+      },
+      "run_breakdown": {
+        "test_run_a0_1790487724597": {
+          "requests": 15,
+          "score": 86.9,
+          "verdict": "Attack-like",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.355,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 20.67
+          }
+        },
+        "test_run_a0_1790487797299": {
+          "requests": 15,
+          "score": 88.2,
+          "verdict": "Attack-like",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.322,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 20.57
+          }
+        },
+        "test_run_a0_part1": {
+          "requests": 15,
+          "score": 87.3,
+          "verdict": "Attack-like",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.345,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 20.57
+          }
+        },
+        "test_run_a0_part2": {
+          "requests": 15,
+          "score": 79.0,
+          "verdict": "Attack-like",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.571,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 20.3
+          }
+        },
+        "test_run_sat_1790487743164": {
+          "requests": 5,
+          "score": 68.8,
+          "verdict": "Insufficient data",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.992,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 0.4
+          }
+        },
+        "test_run_sat_1790487801101": {
+          "requests": 9,
+          "score": 68.8,
+          "verdict": "Insufficient data",
+          "signals": {
+            "endpoint_entropy_bits": 0.0,
+            "top_endpoint_share": 1.0,
+            "inter_arrival_cv": 0.863,
+            "non_browser_ua_rate": 1.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 8.19
+          }
+        }
+      }
+    },
+    "attack_alpha_0.50": {
+      "requests": 60,
+      "runs": 2,
+      "eligible_runs": 2,
+      "similarity_to_legitimate": {
+        "path_entropy_bits": 1.919,
+        "endpoint_jsd": 0.3504,
+        "ua_jsd": 0.3704,
+        "timing_cv": 0.967,
+        "timing_ks": 0.3986,
+        "browser_marker_rate": null
+      },
+      "detectors": {
+        "naive_heavy_query_alert_rate": 0.5333,
+        "per_request_behavioral_alert_rate": 0.5333,
+        "run_behavioral_mean_score": 25.0,
+        "run_suspicious_or_attack": "2/2",
+        "run_attack_like": "0/2"
+      },
+      "run_breakdown": {
+        "test_run_a5_1790487726964": {
+          "requests": 30,
+          "score": 25.0,
+          "verdict": "Suspicious",
+          "signals": {
+            "endpoint_entropy_bits": 1.923,
+            "top_endpoint_share": 0.533,
+            "inter_arrival_cv": 3.079,
+            "non_browser_ua_rate": 0.533,
+            "missing_marker_rate": null,
+            "request_rate_rps": 2.63
+          }
+        },
+        "test_run_a5_1790487799126": {
+          "requests": 30,
+          "score": 25.0,
+          "verdict": "Suspicious",
+          "signals": {
+            "endpoint_entropy_bits": 1.853,
+            "top_endpoint_share": 0.533,
+            "inter_arrival_cv": 1.142,
+            "non_browser_ua_rate": 0.533,
+            "missing_marker_rate": null,
+            "request_rate_rps": 17.38
+          }
+        }
+      }
+    },
+    "attack_alpha_1.00": {
+      "requests": 40,
+      "runs": 2,
+      "eligible_runs": 2,
+      "similarity_to_legitimate": {
+        "path_entropy_bits": 2.069,
+        "endpoint_jsd": 0.0263,
+        "ua_jsd": 0.0741,
+        "timing_cv": 1.318,
+        "timing_ks": 0.148,
+        "browser_marker_rate": null
+      },
+      "detectors": {
+        "naive_heavy_query_alert_rate": 0.0,
+        "per_request_behavioral_alert_rate": 0.0,
+        "run_behavioral_mean_score": 1.6,
+        "run_suspicious_or_attack": "0/2",
+        "run_attack_like": "0/2"
+      },
+      "run_breakdown": {
+        "test_run_a1_1790487725555": {
+          "requests": 20,
+          "score": 0.0,
+          "verdict": "Normal",
+          "signals": {
+            "endpoint_entropy_bits": 2.133,
+            "top_endpoint_share": 0.3,
+            "inter_arrival_cv": 1.215,
+            "non_browser_ua_rate": 0.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 16.28
+          }
+        },
+        "test_run_a1_1790487798252": {
+          "requests": 20,
+          "score": 3.3,
+          "verdict": "Normal",
+          "signals": {
+            "endpoint_entropy_bits": 1.822,
+            "top_endpoint_share": 0.4,
+            "inter_arrival_cv": 0.872,
+            "non_browser_ua_rate": 0.0,
+            "missing_marker_rate": null,
+            "request_rate_rps": 30.11
+          }
+        }
+      }
+    }
+  }
+}
