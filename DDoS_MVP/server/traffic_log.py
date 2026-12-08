@@ -12,7 +12,7 @@ import time
 from flask import g, jsonify, render_template, request
 
 
-LOG_ENDPOINTS = {"traffic_logs", "traffic_log_data"}
+LOG_ENDPOINTS = {"traffic_logs", "traffic_log_data", "traffic_log_clear"}
 RETAINED_REQUESTS = 1000
 DETECTOR_MIN_SAMPLES = 10
 DETECTOR_ALL_RUNS_WINDOW = 200
@@ -208,7 +208,7 @@ def _ensure_schema(database):
             database.execute(f"ALTER TABLE traffic ADD COLUMN {column} {col_type}")
 
 
-def attach_traffic_log(app, log_path):
+def attach_traffic_log(app, log_path, on_clear=None):
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(log_path)) as database, database:
@@ -293,3 +293,16 @@ def attach_traffic_log(app, log_path):
             detector=analyze_behavioral_window(telemetry_rows),
             requests=[dict(row) for row in rows],
         )
+
+    @app.post("/logs/clear", endpoint="traffic_log_clear")
+    def traffic_log_clear():
+        with closing(sqlite3.connect(log_path, timeout=5)) as database, database:
+            database.execute("DELETE FROM traffic")
+            has_seq = database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+            ).fetchone()
+            if has_seq:
+                database.execute("DELETE FROM sqlite_sequence WHERE name = 'traffic'")
+        if on_clear is not None:
+            on_clear()
+        return jsonify(status="cleared", total_received=0, matching_retained=0)

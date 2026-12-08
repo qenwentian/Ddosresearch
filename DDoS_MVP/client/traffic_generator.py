@@ -1,23 +1,16 @@
 """
 Traffic Generator for DDoS Research MVP (Laptop 2)
 Simulates legitimate flash crowds and controlled mimicry attacks with configurable alpha parameter.
-Designed to target a private lab host by default, with an explicit opt-in for an owned VPS.
+Designed to target a private lab host by default, with an explicit opt-in for an owned VPS/domain.
 
 Traffic Model:
   D_traffic(alpha) = alpha * D_legitimate + (1 - alpha) * D_naive_attack
   - Single Draw Profile Consistency: For each request, the profile (legitimate vs. naive) is
-    drawn ONCE using alpha, determining its endpoint, User-Agent, arrival interval, and ground truth.
+    drawn ONCE using alpha, determining its endpoint, User-Agent, arrival interval, source_id,
+    and ground truth.
   - alpha = 0.0: Pure naive attack (deterministic timing, single fixed high-cost target, fixed bot header)
   - alpha = 0.5: Partial mimicry (50/50 mixture of legitimate and naive distributions)
   - alpha = 1.0: Full mimicry (Poisson arrivals, Zipfian endpoint distribution, realistic user agents)
-
-Key Research Features:
-  - Absolute Arrival Schedule: Advances deadlines from the previous scheduled deadline, not clock time.
-  - Nonblocking Bounded Queue: Scheduler never blocks on server lag; drops arrivals when capacity saturates.
-  - Distinct Interruption Semantics: Distinguishes cancelled queued work from capacity drops on Ctrl+C.
-  - Accurate Rate Measurement: Measures scheduled rate over the scheduling window, excluding drain time.
-  - Unique Run ID & Request ID: Reused run IDs are strictly rejected to guarantee deterministic 1-to-1 joins.
-  - Named Schema Migration: Migrates CSV files by column name with automatic backup and unknown schema rejection.
 """
 
 import argparse
@@ -29,13 +22,13 @@ import math
 from pathlib import Path
 import queue
 import random
+import re
 import shutil
 import sys
-import re
 import threading
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 import uuid
 
 # Resolve paths relative to project root
@@ -65,7 +58,7 @@ LEGITIMATE_ENDPOINTS = [
 
 SEARCH_QUERIES = [
     "network", "security", "metrics", "research", "ddos",
-    "analysis", "performance", "throughput", "status", "report"
+    "analysis", "performance", "throughput", "status", "report",
 ]
 
 # Fixed naive attack target: concentrated on deterministic heavy search endpoint (zero entropy)
@@ -92,7 +85,14 @@ CLIENT_CSV_HEADER = [
     "scheduled_interval_ms",
     "inter_arrival_ms",
     "client_latency_ms",
-    "status_code"
+    "status_code",
+    "response_bytes",
+    "cf_mitigated",
+    "cf_ray",
+    "detector_mode",
+    "detector_action",
+    "detector_score",
+    "source_id",
 ]
 
 KNOWN_CLIENT_COLUMNS = set(CLIENT_CSV_HEADER) | {"client_timestamp"}
@@ -110,10 +110,10 @@ def pick_legitimate_endpoint():
     return path
 
 
-def draw_request_profile(mode, alpha, rate):
+def draw_request_profile(mode, alpha, rate, legit_sources=20, bot_sources=3):
     """
-    Requirement 1: Draw the legitimate or naive profile ONCE using alpha.
-    Use that same profile for endpoint, User-Agent, and arrival interval.
+    Draw the legitimate or naive profile ONCE using alpha.
+    Use that same profile for endpoint, User-Agent, arrival interval, and emulated source_id.
     The ground_truth field records the experiment condition (legitimate vs. attack_alpha).
     """
     is_legitimate = (mode == "legitimate") or (random.random() < alpha)
@@ -123,15 +123,17 @@ def draw_request_profile(mode, alpha, rate):
         path = pick_legitimate_endpoint()
         user_agent = random.choice(USER_AGENTS_LEGITIMATE)
         interval_sec = random.expovariate(rate) if rate > 0 else 0.0
+        source_id = f"legit_{random.randint(1, legit_sources):03d}"
     else:
         profile = "naive"
         path = NAIVE_ATTACK_ENDPOINT
         user_agent = NAIVE_ATTACK_USER_AGENT
         interval_sec = (1.0 / rate) if rate > 0 else 0.0
+        source_id = f"bot_{random.randint(1, bot_sources):03d}"
 
     ground_truth = "legitimate" if mode == "legitimate" else f"attack_alpha_{alpha:.2f}"
 
-    return profile, path, user_agent, interval_sec, ground_truth
+    return profile, path, user_agent, interval_sec, ground_truth, source_id
 
 
 def get_existing_run_ids(csv_path):
@@ -187,23 +189,22 @@ def repair_misaligned_row(row, batch_num):
         scheduled_interval_ms,
         inter_arrival_ms,
         client_latency_ms,
-        status_code
+        status_code,
+        "", "", "", "", "", "", "",
     ]
 
 
 def init_client_log(csv_path):
     """
     Ensure client CSV exists, migrating existing legacy schemas by column name,
-    preserving historical values (including inter_arrival_ms without renaming it to scheduled_interval_ms),
-    repairing misaligned rows, excluding duplicate (run_id, request_id) keys,
-    backing up before rewriting, and rejecting unknown schemas.
+    preserving historical values, repairing misaligned rows, excluding duplicate
+    (run_id, request_id) keys, backing up before rewriting, and rejecting unknown schemas.
     """
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_lock:
         if not csv_path.exists():
             with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(CLIENT_CSV_HEADER)
+                csv.writer(f).writerow(CLIENT_CSV_HEADER)
             return
 
         with open(csv_path, mode="r", newline="", encoding="utf-8") as f:
@@ -216,22 +217,19 @@ def init_client_log(csv_path):
 
         if not current_header:
             with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(CLIENT_CSV_HEADER)
+                csv.writer(f).writerow(CLIENT_CSV_HEADER)
             return
 
         has_misaligned = any(is_misaligned_row(r) for r in raw_rows)
         if current_header == CLIENT_CSV_HEADER and not has_misaligned:
-            return  # Schema and rows are already current
+            return
 
-        # Reject unknown schemas
         unknown_cols = [c for c in current_header if c not in KNOWN_CLIENT_COLUMNS]
         if unknown_cols:
             raise ValueError(
                 f"Unknown CSV schema in {csv_path}: unrecognized columns {unknown_cols}"
             )
 
-        # Back up existing file before rewriting
         backup_path = csv_path.with_suffix(f".csv.bak_{int(time.time())}")
         shutil.copy2(csv_path, backup_path)
 
@@ -244,7 +242,7 @@ def init_client_log(csv_path):
         is_original_8col = (
             current_header == [
                 "client_timestamp", "request_id", "mode", "alpha",
-                "target_url", "inter_arrival_ms", "client_latency_ms", "status_code"
+                "target_url", "inter_arrival_ms", "client_latency_ms", "status_code",
             ]
         )
 
@@ -275,7 +273,11 @@ def init_client_log(csv_path):
                 legacy_request_ids.add(req_id)
                 mode = row_dict.get("mode", "")
                 alpha = row_dict.get("alpha", "")
-                gt = "legitimate" if mode == "legitimate" else (f"attack_alpha_{float(alpha):.2f}" if alpha else "attack")
+                gt = (
+                    "legitimate"
+                    if mode == "legitimate"
+                    else (f"attack_alpha_{float(alpha):.2f}" if alpha else "attack")
+                )
                 repaired = [
                     f"legacy_run_original_{legacy_batch:02d}",
                     req_id,
@@ -285,10 +287,11 @@ def init_client_log(csv_path):
                     alpha,
                     gt,
                     row_dict.get("target_url", ""),
-                    "",  # scheduled_interval_ms was not present
-                    row_dict.get("inter_arrival_ms", ""),  # historical actual inter_arrival_ms preserved
+                    "",
+                    row_dict.get("inter_arrival_ms", ""),
                     row_dict.get("client_latency_ms", ""),
-                    row_dict.get("status_code", "")
+                    row_dict.get("status_code", ""),
+                    "", "", "", "", "", "", "",
                 ]
                 key = (repaired[0], repaired[1])
                 if key in seen_keys:
@@ -308,7 +311,11 @@ def init_client_log(csv_path):
                 alpha = row_dict.get("alpha", "")
                 gt = row_dict.get("ground_truth", "")
                 if not gt and mode:
-                    gt = "legitimate" if mode == "legitimate" else (f"attack_alpha_{float(alpha):.2f}" if alpha else "attack")
+                    gt = (
+                        "legitimate"
+                        if mode == "legitimate"
+                        else (f"attack_alpha_{float(alpha):.2f}" if alpha else "attack")
+                    )
 
                 formatted_row = [
                     run_id,
@@ -322,7 +329,14 @@ def init_client_log(csv_path):
                     row_dict.get("scheduled_interval_ms", ""),
                     row_dict.get("inter_arrival_ms", ""),
                     row_dict.get("client_latency_ms", ""),
-                    row_dict.get("status_code", "")
+                    row_dict.get("status_code", ""),
+                    row_dict.get("response_bytes", ""),
+                    row_dict.get("cf_mitigated", ""),
+                    row_dict.get("cf_ray", ""),
+                    row_dict.get("detector_mode", ""),
+                    row_dict.get("detector_action", ""),
+                    row_dict.get("detector_score", ""),
+                    row_dict.get("source_id", ""),
                 ]
 
                 if key in seen_keys:
@@ -349,7 +363,8 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
                 workers_allowed_event):
     """
     Worker thread that pulls requests from the bounded queue and executes them over HTTP.
-    Respects workers_allowed_event to guarantee no daemon thread continues writing after final counts.
+    Captures response_bytes (goodput), Cloudflare headers (cf-mitigated, cf-ray),
+    and origin Proposed Detector headers (X-Detector-Mode/Action/Score).
     """
     while not stop_event.is_set():
         try:
@@ -363,9 +378,8 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
 
         (run_id, req_id, path, user_agent, ground_truth,
          scheduled_interval_ms, actual_inter_arrival_ms,
-         scheduled_time_iso, mode, alpha) = task
+         scheduled_time_iso, mode, alpha, source_id) = task
 
-        # Check permission before starting work
         with stats["lock"]:
             if not start_allowed_event.is_set():
                 work_queue.task_done()
@@ -376,26 +390,35 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
 
         full_url = f"{base_url}{path}"
         status_code = None
+        response_bytes = 0
+        cf_mitigated = ""
+        cf_ray = ""
+        det_mode = ""
+        det_action = ""
+        det_score = ""
         start_perf = time.perf_counter()
 
         try:
             headers = {
                 "User-Agent": user_agent,
                 "X-Run-ID": run_id,
-                "X-Request-ID": str(req_id)
+                "X-Request-ID": str(req_id),
+                "X-Source-ID": source_id,
+                "X-Session-ID": source_id,
+                "X-Ground-Truth": ground_truth,  # read ONLY by server 'perfect' oracle mode
             }
-            # Every legitimate-style profile carries the browser simulation marker.
             if user_agent != NAIVE_ATTACK_USER_AGENT:
                 headers["Cookie"] = "lab_browser_marker=1"
-            req = urllib.request.Request(
-                full_url,
-                headers=headers
-            )
+
+            req = urllib.request.Request(full_url, headers=headers)
             with http_opener.open(req, timeout=timeout) as response:
                 status_code = response.status
-                # HTTPResponse.read1() lets us check between body chunks.
-                # Check the wall deadline between chunks so a trickling body
-                # cannot keep a Ctrl+C shutdown waiting forever.
+                cf_mitigated = response.headers.get("cf-mitigated", "") or ""
+                cf_ray = response.headers.get("cf-ray", "") or ""
+                det_mode = response.headers.get("X-Detector-Mode", "") or ""
+                det_action = response.headers.get("X-Detector-Action", "") or ""
+                det_score = response.headers.get("X-Detector-Score", "") or ""
+
                 if hasattr(response, "read1"):
                     while True:
                         chunk = response.read1(65536)
@@ -403,10 +426,17 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
                             raise TimeoutError("response body exceeded request timeout")
                         if not chunk:
                             break
+                        response_bytes += len(chunk)
                 else:
-                    response.read()
+                    response_bytes = len(response.read())
         except urllib.error.HTTPError as e:
             status_code = e.code
+            if e.headers:
+                cf_mitigated = e.headers.get("cf-mitigated", "") or ""
+                cf_ray = e.headers.get("cf-ray", "") or ""
+                det_mode = e.headers.get("X-Detector-Mode", "") or ""
+                det_action = e.headers.get("X-Detector-Action", "") or ""
+                det_score = e.headers.get("X-Detector-Score", "") or ""
             e.close()
         except urllib.error.URLError as e:
             status_code = f"ERR_{type(e.reason).__name__}"
@@ -415,9 +445,6 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
 
         latency_ms = round((time.perf_counter() - start_perf) * 1000, 3)
 
-        # Finalization takes csv_lock before closing worker access. Keep the
-        # write and counter update inside that lock, without blocking arrivals
-        # on disk I/O through stats["lock"].
         try:
             with csv_lock:
                 can_log = workers_allowed_event.is_set()
@@ -428,34 +455,48 @@ def worker_loop(work_queue, base_url, timeout, log_path, stats, stop_event,
                                 run_id, req_id, scheduled_time_iso, actual_start_iso,
                                 mode, alpha if mode == "attack" else 1.0,
                                 ground_truth, full_url, scheduled_interval_ms,
-                                actual_inter_arrival_ms, latency_ms, status_code
+                                actual_inter_arrival_ms, latency_ms, status_code,
+                                response_bytes, cf_mitigated, cf_ray,
+                                det_mode, det_action, det_score, source_id,
                             ])
                     with stats["lock"]:
                         stats["completed"] += 1
                         stats["latencies"].append(latency_ms)
                         if isinstance(status_code, int) and 200 <= status_code <= 299:
                             stats["success_2xx"] += 1
+                            stats["goodput_bytes"] += response_bytes
                         else:
                             stats["errors"] += 1
+                        if cf_mitigated:
+                            stats["cf_challenged"] += 1
+                        if status_code == 429:
+                            stats["blocked_429"] += 1
                         outstanding_tasks.pop(req_id, None)
                         active_tasks.pop(req_id, None)
             if can_log:
+                tag = ""
+                if cf_mitigated:
+                    tag = f" [CF:{cf_mitigated}]"
+                elif det_action == "block":
+                    tag = f" [PD:{det_mode} z={det_score}]"
                 with print_lock:
-                    print(f"[{req_id:04d}] {path:<28} -> {str(status_code):<12} (RTT: {latency_ms:>7.2f} ms)")
+                    print(
+                        f"[{req_id:04d}] {path:<28} -> {str(status_code):<6} "
+                        f"(RTT: {latency_ms:>7.2f} ms, {response_bytes:>5d} B){tag}"
+                    )
         finally:
             work_queue.task_done()
 
 
 def log_special_status(log_path, run_id, req_id, scheduled_time_iso, mode, alpha, ground_truth,
                        full_url, scheduled_interval_ms, actual_inter_arrival_ms, status_label,
-                       actual_start_time=""):
+                       actual_start_time="", source_id=""):
     """Log an arrival that was DROPPED (queue capacity), CANCELLED (Ctrl+C), or UNFINISHED."""
     if not log_path:
         return
     with csv_lock:
         with open(log_path, mode="a", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow([
+            csv.writer(f).writerow([
                 run_id,
                 req_id,
                 scheduled_time_iso,
@@ -466,36 +507,30 @@ def log_special_status(log_path, run_id, req_id, scheduled_time_iso, mode, alpha
                 full_url,
                 scheduled_interval_ms,
                 actual_inter_arrival_ms,
-                "",  # client_latency_ms is empty
-                status_label
+                "",
+                status_label,
+                0,
+                "", "", "", "", "",
+                source_id,
             ])
 
 
-def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, rate, num_requests, duration,
-                          concurrency, max_pending, timeout, log_file, run_id=None):
-    """
-    Executes open-loop traffic generation.
-    - Uses an absolute arrival schedule.
-    - Never blocks scheduler on server lag; drops arrivals when bounded queue is full.
-    - Handles Ctrl+C cleanly: marks unsent work CANCELLED, waits for active workers to complete.
-    - Final Ctrl+C accounting: every scheduled arrival ends as completed, capacity-dropped, or cancelled/unfinished.
-    - Active daemon workers do not continue writing after final counts are read.
-    - Measures scheduled rate strictly over the scheduling window, excluding worker drain time.
-    """
+def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, rate, num_requests,
+                          duration, concurrency, max_pending, timeout, log_file, run_id=None,
+                          legit_sources=20, bot_sources=3):
+    """Executes open-loop traffic generation with exact request conservation accounting."""
     log_path = Path(log_file) if log_file else None
 
     if log_path:
         init_client_log(log_path)
         existing_run_ids = get_existing_run_ids(log_path)
         if run_id:
-            # Requirement 5: Reject reused --run-id
             if run_id in existing_run_ids:
                 raise ValueError(
                     f"Run ID '{run_id}' has already been used in {log_path}. "
                     "Each experiment run must have a globally unique Run ID."
                 )
         else:
-            # Auto-generate unique Run ID
             while True:
                 candidate = f"run_{uuid.uuid4().hex[:12]}"
                 if candidate not in existing_run_ids:
@@ -504,7 +539,14 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     elif not run_id:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
 
-    base_url = f"{target_scheme}://{target_host}:{target_port}"
+    default_port = (target_scheme == "https" and target_port == 443) or (
+        target_scheme == "http" and target_port == 80
+    )
+    base_url = (
+        f"{target_scheme}://{target_host}"
+        if default_port
+        else f"{target_scheme}://{target_host}:{target_port}"
+    )
     ground_truth_label = "legitimate" if mode == "legitimate" else f"attack_alpha_{alpha:.2f}"
 
     if num_requests and duration:
@@ -523,6 +565,7 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     if mode == "attack":
         print(f"Mimicry Alpha:   {alpha:.2f} ({alpha * 100:.0f}% legitimate-like / {(1.0 - alpha) * 100:.0f}% naive)")
     print(f"Ground Truth:    {ground_truth_label}")
+    print(f"Source Pool:     {legit_sources} legit / {bot_sources} bot")
     print(f"Target Rate:     {rate} req/sec")
     print(f"Run Limit:       {limit_str}")
     print(f"Concurrency:     {concurrency} workers (queue capacity: {max_pending})")
@@ -541,10 +584,12 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
         "completed": 0,
         "success_2xx": 0,
         "errors": 0,
-        "latencies": []
+        "cf_challenged": 0,
+        "blocked_429": 0,
+        "goodput_bytes": 0,
+        "latencies": [],
     }
 
-    # Bounded queue prevents unbounded RAM growth during server degradation
     work_queue = queue.Queue(maxsize=max_pending)
     stop_event = threading.Event()
     start_allowed_event = threading.Event()
@@ -561,7 +606,7 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
             args=(work_queue, base_url, timeout, log_path, stats, stop_event,
                   active_tasks, outstanding_tasks, start_allowed_event,
                   workers_allowed_event),
-            daemon=True
+            daemon=True,
         )
         t.start()
         workers.append(t)
@@ -593,25 +638,25 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
                 cancelled_tasks.append(task)
             work_queue.task_done()
         for task in cancelled_tasks:
-            (r_id, q_id, pth, u_agent, g_truth, sched_int_ms, actual_int_ms, sched_iso, mde, al) = task
+            (r_id, q_id, pth, u_agent, g_truth, sched_int_ms,
+             actual_int_ms, sched_iso, mde, al, src_id) = task
             with stats["lock"]:
                 stats["cancelled_queue"] += 1
                 outstanding_tasks.pop(q_id, None)
             log_special_status(
                 log_path, r_id, q_id, sched_iso, mde, al,
-                g_truth, f"{base_url}{pth}", sched_int_ms, actual_int_ms, "CANCELLED"
+                g_truth, f"{base_url}{pth}", sched_int_ms, actual_int_ms,
+                "CANCELLED", source_id=src_id,
             )
 
     try:
         while True:
-            # Termination check
             if num_requests and req_id >= num_requests:
                 break
             now = time.perf_counter()
             if duration and (now - scheduling_start_perf) >= duration:
                 break
 
-            # Requirement 2: Absolute arrival schedule
             wait_sec = scheduled_deadline - now
             if duration:
                 rem_sec = duration - (now - scheduling_start_perf)
@@ -632,16 +677,19 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
                 + timedelta(seconds=scheduled_deadline - scheduling_start_perf)
             ).isoformat()
             now_arrival_perf = time.perf_counter()
-            actual_inter_arrival_ms = round((now_arrival_perf - last_arrival_perf) * 1000, 3) if req_id > 1 else 0.0
+            actual_inter_arrival_ms = (
+                round((now_arrival_perf - last_arrival_perf) * 1000, 3) if req_id > 1 else 0.0
+            )
             last_arrival_perf = now_arrival_perf
 
-            profile, path, user_agent, interval_sec, ground_truth = draw_request_profile(mode, alpha, rate)
+            profile, path, user_agent, interval_sec, ground_truth, source_id = draw_request_profile(
+                mode, alpha, rate, legit_sources=legit_sources, bot_sources=bot_sources
+            )
             scheduled_interval_ms = round(interval_sec * 1000, 3)
             profile_counts[profile] += 1
             path_counts[path] += 1
             scheduled_intervals_ms.append(scheduled_interval_ms)
 
-            # Advance deadline from previous scheduled deadline
             scheduled_deadline += interval_sec
 
             task = (
@@ -654,14 +702,14 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
                 actual_inter_arrival_ms,
                 scheduled_time_iso,
                 mode,
-                alpha
+                alpha,
+                source_id,
             )
 
             with stats["lock"]:
                 stats["scheduled"] += 1
                 outstanding_tasks[req_id] = task
 
-            # Requirement 3: Nonblocking attempt; record dropped on capacity saturation
             pending_scheduled_task = task
             try:
                 work_queue.put_nowait(task)
@@ -674,7 +722,7 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
                 dropped_rows.append((
                     run_id, req_id, scheduled_time_iso, mode, alpha,
                     ground_truth, f"{base_url}{path}", scheduled_interval_ms,
-                    actual_inter_arrival_ms, "DROPPED"
+                    actual_inter_arrival_ms, "DROPPED", "", source_id,
                 ))
 
     except KeyboardInterrupt:
@@ -683,11 +731,9 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
         print("\nCtrl+C detected. Cancelling pending queue and waiting for active workers to complete...")
         cancel_queued_work()
 
-    # Requirement 4: Measure scheduling window strictly before worker drain time
     scheduling_end_perf = time.perf_counter()
     scheduling_window_sec = round(scheduling_end_perf - scheduling_start_perf, 3)
 
-    # Disk latency must not delay scheduled arrivals when the queue is full.
     for dropped_row in dropped_rows:
         while True:
             try:
@@ -698,8 +744,6 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
                 start_allowed_event.clear()
                 if not log_path:
                     continue
-                # The interrupt can arrive after the row was written. Check
-                # before retrying so that run/request IDs remain unique.
                 with csv_lock:
                     with open(log_path, newline="", encoding="utf-8") as f:
                         already_logged = any(
@@ -726,7 +770,6 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
             print("\nCtrl+C detected during drain. Cancelling queued requests...")
             cancel_queued_work()
 
-    # No final report can be issued while a worker may still start a request.
     stop_event.set()
     start_allowed_event.clear()
     for _ in workers:
@@ -737,8 +780,6 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     for t in workers:
         t.join()
 
-    # A worker may have claimed a task but not yet registered it as active.
-    # Account for every scheduled task still outstanding before reporting.
     with csv_lock:
         with stats["lock"]:
             workers_allowed_event.clear()
@@ -765,27 +806,30 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
             completed_cnt = stats["completed"]
             success_cnt = stats["success_2xx"]
             error_cnt = stats["errors"]
+            cf_challenged_cnt = stats["cf_challenged"]
+            blocked_429_cnt = stats["blocked_429"]
+            goodput_bytes = stats["goodput_bytes"]
 
     for pending_task, status_label, actual_start_iso in final_status_rows:
-        (r_id, q_id, pth, u_agent, g_truth, sched_int_ms, actual_int_ms, sched_iso, mde, al) = pending_task
+        (r_id, q_id, pth, u_agent, g_truth, sched_int_ms,
+         actual_int_ms, sched_iso, mde, al, src_id) = pending_task
         log_special_status(
             log_path, r_id, q_id, sched_iso, mde, al,
             g_truth, f"{base_url}{pth}", sched_int_ms, actual_int_ms,
-            status_label, actual_start_iso
+            status_label, actual_start_time=actual_start_iso, source_id=src_id,
         )
 
-    # Verify mathematical conservation: every scheduled arrival is accounted for
     assert scheduled_cnt == completed_cnt + dropped_cnt + cancelled_cnt + unfinished_cnt, (
         f"Accounting mismatch: scheduled({scheduled_cnt}) != completed({completed_cnt}) + "
         f"dropped({dropped_cnt}) + cancelled({cancelled_cnt}) + unfinished({unfinished_cnt})"
     )
 
     total_elapsed = round(time.perf_counter() - scheduling_start_perf, 3)
-
-    # Requirement 4: Scheduled rate over scheduling window; completion rate over total window
     scheduled_rate = round(scheduled_cnt / scheduling_window_sec, 2) if scheduling_window_sec > 0 else 0.0
     transmit_rate = round(started_cnt / total_elapsed, 2) if total_elapsed > 0 else 0.0
     completion_rate = round(completed_cnt / total_elapsed, 2) if total_elapsed > 0 else 0.0
+    goodput_kbps = round((goodput_bytes / 1024.0) / total_elapsed, 2) if total_elapsed > 0 else 0.0
+    http_completion_pct = round((success_cnt / scheduled_cnt) * 100, 2) if scheduled_cnt > 0 else 0.0
 
     latencies = stats["latencies"]
     mean_rtt = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
@@ -825,8 +869,11 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
     if unfinished_cnt > 0:
         print(f"Unfinished:          {unfinished_cnt} arrivals (interrupted in-flight)")
     print(f"Completed:           {completed_cnt} requests")
-    print(f"Success (2xx):       {success_cnt} requests (HTTP 200-299)")
+    print(f"Success (2xx):       {success_cnt} requests ({http_completion_pct}% HTTP completion)")
+    print(f"Blocked (HTTP 429):  {blocked_429_cnt} requests")
+    print(f"CF Challenged:       {cf_challenged_cnt} requests")
     print(f"Errors/Non-2xx:      {error_cnt} requests")
+    print(f"Goodput:             {goodput_kbps} KB/s ({goodput_bytes} bytes)")
     print("--------------------------------------------------")
     print(f"Profile Mix:         {legit_profile_cnt} legit-like ({legit_share_pct}%) / {naive_profile_cnt} naive ({naive_share_pct}%)")
     print(f"Path Entropy:        {path_entropy_bits} bits (naive=0.00, legit~2.46)")
@@ -849,9 +896,13 @@ def run_traffic_generator(target_host, target_port, target_scheme, mode, alpha, 
         "cancelled_queue": cancelled_cnt,
         "unfinished": unfinished_cnt,
         "completed": completed_cnt,
-
         "success_2xx": success_cnt,
+        "blocked_429": blocked_429_cnt,
+        "cf_challenged": cf_challenged_cnt,
         "errors": error_cnt,
+        "goodput_bytes": goodput_bytes,
+        "goodput_kbps": goodput_kbps,
+        "http_completion_pct": http_completion_pct,
         "mean_rtt": mean_rtt,
         "scheduling_window_sec": scheduling_window_sec,
         "total_elapsed": total_elapsed,
@@ -869,8 +920,8 @@ def parse_args():
     )
     parser.add_argument("--target-host", default="127.0.0.1",
                         help="Target server IPv4 address or hostname (default: 127.0.0.1)")
-    parser.add_argument("--target-port", type=int, default=5000,
-                        help="Target server port (default: 5000)")
+    parser.add_argument("--target-port", type=int, default=None,
+                        help="Target server port (default: 443 for https, 5000 for http)")
     parser.add_argument("--target-scheme", choices=["http", "https"], default="http",
                         help="Connection protocol (default: http)")
     parser.add_argument("--mode", choices=["legitimate", "attack"], default="legitimate",
@@ -889,6 +940,10 @@ def parse_args():
                         help="Bounded pending queue capacity before arrivals are dropped (default: 20)")
     parser.add_argument("--timeout", type=float, default=5.0,
                         help="Per-request HTTP timeout in seconds (must be > 0, default: 5.0)")
+    parser.add_argument("--legit-sources", type=int, default=20,
+                        help="Number of emulated legitimate source IDs (default: 20)")
+    parser.add_argument("--bot-sources", type=int, default=3,
+                        help="Number of emulated naive-attack source IDs (default: 3)")
     parser.add_argument("--log-file", default=str(DEFAULT_LOG_PATH),
                         help="Path to save client-side CSV metrics (default: data/client_sent.csv)")
     parser.add_argument("--run-id", default=None,
@@ -896,17 +951,21 @@ def parse_args():
     parser.add_argument("--allow-intensive-run", action="store_true",
                         help="Explicitly allow rates, concurrency, counts, or durations above the local safety limits")
     parser.add_argument("--allow-public-target", action="store_true",
-                        help="Allow a public IPv4 target that you own and are authorized to load test")
+                        help="Allow a public IPv4/hostname target that you own and are authorized to load test")
 
     args = parser.parse_args()
 
-    # CLI input validation
+    if args.target_port is None:
+        args.target_port = 443 if args.target_scheme == "https" else 5000
+
     if not math.isfinite(args.rate) or args.rate <= 0:
         parser.error("--rate must be a positive number (> 0)")
     if args.concurrency < 1:
         parser.error("--concurrency must be an integer >= 1")
     if args.max_pending < 1:
         parser.error("--max-pending must be an integer >= 1")
+    if args.legit_sources < 1 or args.bot_sources < 1:
+        parser.error("--legit-sources and --bot-sources must be >= 1")
     if not 1 <= args.target_port <= 65535:
         parser.error("--target-port must be between 1 and 65535")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -914,7 +973,6 @@ def parse_args():
     if not math.isfinite(args.alpha) or args.alpha < 0.0 or args.alpha > 1.0:
         parser.error("--alpha must be between 0.0 and 1.0")
 
-    # Requirement 2: Duration and Request Count resolution semantics
     if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         parser.error("--duration must be a positive number (> 0)")
     if args.num_requests is not None and args.num_requests <= 0:
@@ -923,9 +981,6 @@ def parse_args():
     if args.duration is None and args.num_requests is None:
         args.num_requests = 50
 
-    # Validate the host separately from the port and URL scheme.
-    # This accepts IPv4 literals and DNS hostnames, but not paths, credentials,
-    # embedded ports, IPv6 literals, or arbitrary URL strings.
     if args.target_host != "localhost":
         try:
             target_ip = ipaddress.IPv4Address(args.target_host)
@@ -968,7 +1023,6 @@ def parse_args():
         )
     if args.duration is not None and args.num_requests is None and not args.allow_intensive_run:
         args.num_requests = SAFE_MAX_REQUESTS
-    # Duration-only runs use the safety count as a second termination condition.
 
     return args
 
@@ -989,7 +1043,9 @@ if __name__ == "__main__":
             max_pending=cli_args.max_pending,
             timeout=cli_args.timeout,
             log_file=cli_args.log_file,
-            run_id=cli_args.run_id
+            run_id=cli_args.run_id,
+            legit_sources=cli_args.legit_sources,
+            bot_sources=cli_args.bot_sources,
         )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)

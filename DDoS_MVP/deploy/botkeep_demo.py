@@ -2,6 +2,7 @@ import csv
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import threading
 import time
 
@@ -37,8 +38,23 @@ def ensure_request_csv():
                 csv.writer(file).writerow(CSV_HEADER)
 
 
+def clear_request_csv():
+    REQUEST_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with log_lock:
+        temp_file = NamedTemporaryFile(
+            mode="w", newline="", encoding="utf-8", dir=REQUEST_LOG_PATH.parent, delete=False
+        )
+        temp_path = Path(temp_file.name)
+        try:
+            with temp_file:
+                csv.writer(temp_file).writerow(CSV_HEADER)
+            temp_path.replace(REQUEST_LOG_PATH)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
 app = Flask(__name__)
-attach_traffic_log(app, "data/traffic.sqlite3")
+attach_traffic_log(app, "data/traffic.sqlite3", on_clear=clear_request_csv)
 if os.environ.get("TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 ensure_request_csv()

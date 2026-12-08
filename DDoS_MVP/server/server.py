@@ -13,8 +13,10 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 if __package__:
     from .traffic_log import LOG_ENDPOINTS, attach_traffic_log
+    from .detector import DETECTOR_ENDPOINTS, attach_detector
 else:
     from traffic_log import LOG_ENDPOINTS, attach_traffic_log
+    from detector import DETECTOR_ENDPOINTS, attach_detector
 
 # Resolve paths relative to the project root (DDoS_MVP/), allow override via env var
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -44,8 +46,24 @@ CSV_HEADER = [
 
 KNOWN_SERVER_COLUMNS = set(CSV_HEADER) | {"verified_client"}
 
+def clear_csv():
+    REQUEST_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with log_lock:
+        temp_file = NamedTemporaryFile(
+            mode="w", newline="", encoding="utf-8", dir=REQUEST_LOG_PATH.parent, delete=False
+        )
+        temp_path = Path(temp_file.name)
+        try:
+            with temp_file:
+                csv.writer(temp_file).writerow(CSV_HEADER)
+            temp_path.replace(REQUEST_LOG_PATH)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
 app = Flask(__name__)
-attach_traffic_log(app, REQUEST_LOG_PATH.with_suffix(".traffic.sqlite3"))
+attach_traffic_log(app, REQUEST_LOG_PATH.with_suffix(".traffic.sqlite3"), on_clear=clear_csv)
+attach_detector(app, REQUEST_LOG_PATH.with_suffix(".traffic.sqlite3"), exempt_endpoints=LOG_ENDPOINTS)
 if os.environ.get("TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
@@ -132,7 +150,7 @@ def before_request():
 @app.after_request
 def after_request(response):
     """Log request details, latency, and experiment run/request IDs to CSV."""
-    if request.endpoint in LOG_ENDPOINTS:
+    if request.endpoint in LOG_ENDPOINTS or request.endpoint in DETECTOR_ENDPOINTS:
         return response
     if hasattr(g, "start_time"):
         response_ms = round((time.perf_counter() - g.start_time) * 1000, 3)
@@ -140,7 +158,7 @@ def after_request(response):
         response_ms = 0.0
 
     timestamp = datetime.now(timezone.utc).isoformat()
-    source_ip = request.remote_addr or ""
+    source_ip = request.headers.get("CF-Connecting-IP") or request.remote_addr or ""
     method = request.method
     path = request.path
     query_string = request.query_string.decode("utf-8", errors="replace")
@@ -168,7 +186,6 @@ def after_request(response):
             ])
 
     return response
-
 
 @app.route("/", methods=["GET"])
 def home():

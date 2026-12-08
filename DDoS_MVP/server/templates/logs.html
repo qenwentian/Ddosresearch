@@ -42,6 +42,8 @@
     button:disabled { opacity: .5; cursor: wait; }
     :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
     #sample { background: var(--green); color: #08120c; font-weight: 600; }
+    #clear { border-color: rgba(255,143,122,.4); color: var(--red); background: rgba(255,143,122,.08); }
+    #clear:hover { background: rgba(255,143,122,.18); }
     .notice { min-height: 28px; margin-bottom: 16px; color: var(--muted); font-size: 14px; }
     .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
     table { border-collapse: collapse; width: 100%; text-align: left; font: 13px/1.5 ui-monospace, monospace; }
@@ -101,6 +103,7 @@
       </form>
       <button type="button" id="sample">Send sample request</button>
       <button type="button" id="pause" aria-pressed="false">Pause updates</button>
+      <button type="button" id="clear">Delete all data</button>
     </div>
     <p id="status" class="notice" role="status">Loading traffic…</p>
     <div class="table-wrap">
@@ -118,8 +121,10 @@
     const runInput = document.querySelector("#run-id");
     const pauseButton = document.querySelector("#pause");
     const sampleButton = document.querySelector("#sample");
+    const clearButton = document.querySelector("#clear");
     let paused = false;
     let busy = false;
+    let stateVersion = 0;
     let selectedRun = new URLSearchParams(window.location.search).get("run_id") || "";
     runInput.value = selectedRun;
 
@@ -158,13 +163,14 @@
       if (busy) return;
       busy = true;
       const requestedRun = selectedRun;
+      const requestedVersion = stateVersion;
       try {
         const response = await fetch("/logs/data?" + new URLSearchParams({run_id: requestedRun}), {
           cache: "no-store", signal: AbortSignal.timeout(8000)
         });
         if (!response.ok) throw new Error("log unavailable");
         const data = await response.json();
-        if (requestedRun !== selectedRun) return;
+        if (requestedRun !== selectedRun || requestedVersion !== stateVersion) return;
         document.querySelector("#total").textContent = data.total_received.toLocaleString();
         document.querySelector("#matching").textContent = data.matching_retained.toLocaleString();
         renderDetector(data.detector);
@@ -194,7 +200,7 @@
         status.textContent = "Unable to refresh. Displayed rows may be out of date. Retrying when updates resume.";
       } finally {
         busy = false;
-        if (requestedRun !== selectedRun) refresh();
+        if (requestedRun !== selectedRun || requestedVersion !== stateVersion) refresh();
       }
     }
 
@@ -223,6 +229,23 @@
         status.textContent = "Sample request failed. Check whether the app is running.";
       } finally {
         sampleButton.disabled = false;
+      }
+    });
+    clearButton.addEventListener("click", async () => {
+      if (!window.confirm("Delete all logged requests and reset server counters to 0? This cannot be undone.")) return;
+      clearButton.disabled = true;
+      try {
+        const response = await fetch("/logs/clear", {
+          method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) throw new Error("clear failed");
+        stateVersion += 1;
+        await refresh();
+        status.textContent = "All server data deleted. Counters reset to 0.";
+      } catch (error) {
+        status.textContent = "Failed to delete server data. Check whether the app is running.";
+      } finally {
+        clearButton.disabled = false;
       }
     });
     refresh();

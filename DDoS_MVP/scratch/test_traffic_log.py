@@ -26,6 +26,7 @@ def check_log():
         client = app.test_client()
         assert client.get("/logs").status_code == 200
         assert client.get("/logs/data").json["total_received"] == 0
+        assert client.post("/logs/clear").status_code == 200
         response = client.get("/search?q=secret-query", headers={
             "X-Run-ID": "tc-01", "X-Request-ID": "1", "User-Agent": "private-browser",
         })
@@ -65,7 +66,20 @@ def check_log():
         restarted = Flask("restarted")
         attach_traffic_log(restarted, directory / "requests.traffic.sqlite3")
         assert restarted.test_client().get("/logs/data").json["total_received"] == 1022
-        print("Local log, CSV exclusion, redaction, filtering, retention, concurrency and restart passed.")
+
+        cleared = client.post("/logs/clear")
+        assert cleared.status_code == 200
+        assert cleared.headers["Cache-Control"] == "no-store"
+        assert cleared.json == {"status": "cleared", "total_received": 0, "matching_retained": 0}
+        after_clear = client.get("/logs/data").json
+        assert after_clear["total_received"] == 0 and after_clear["matching_retained"] == 0
+        assert after_clear["requests"] == []
+        with (directory / "requests.csv").open(newline="", encoding="utf-8") as file:
+            assert list(csv.DictReader(file)) == []
+        client.get("/health", headers={"X-Run-ID": "fresh-run", "X-Request-ID": "1"})
+        next_report = client.get("/logs/data").json
+        assert next_report["total_received"] == 1 and next_report["matching_retained"] == 1
+        print("Local log, CSV exclusion, redaction, filtering, retention, concurrency, restart and clear passed.")
 
     with TemporaryDirectory() as temporary:
         with ZipFile(ROOT / "deploy" / "traffic-lab-botkeep.zip") as archive:
