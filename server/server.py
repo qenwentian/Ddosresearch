@@ -152,10 +152,8 @@ def after_request(response):
     """Log request details, latency, and experiment run/request IDs to CSV."""
     if request.endpoint in LOG_ENDPOINTS or request.endpoint in DETECTOR_ENDPOINTS:
         return response
-    if hasattr(g, "start_time"):
-        response_ms = round((time.perf_counter() - g.start_time) * 1000, 3)
-    else:
-        response_ms = 0.0
+    start = getattr(g, "start_time", None) or getattr(g, "traffic_started", None)
+    response_ms = round((time.perf_counter() - start) * 1000, 3) if start is not None else 0.0
 
     timestamp = datetime.now(timezone.utc).isoformat()
     source_ip = request.headers.get("CF-Connecting-IP") or request.remote_addr or ""
